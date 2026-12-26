@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { HashAlgorithm, IncomingRequest } from './types.js';
+import { DomainValidationError, type HashAlgorithm, type IncomingRequest } from './types.js';
 
 function compareCodeUnits(a: string, b: string): number {
   if (a < b) return -1;
@@ -7,11 +7,35 @@ function compareCodeUnits(a: string, b: string): number {
   return 0;
 }
 
-/**
- * Recursively converts any JSON-serializable value into a canonical form with
- * lexicographically sorted object keys and normalized primitives.
- */
-export function canonicalizeValue(value: unknown): unknown {
+type UnsupportedValueHandler = (description: string, path: string) => null;
+
+function rejectUnsupported(description: string, path: string): never {
+  throw new DomainValidationError(
+    'UNSUPPORTED_PAYLOAD_VALUE',
+    `Cannot fingerprint ${description} at '${path || '(root)'}'; convert it to a JSON value first.`
+  );
+}
+
+function hasToJson(value: object): value is { toJSON(key: string): unknown } {
+  return typeof (value as { toJSON?: unknown }).toJSON === 'function';
+}
+
+function canonicalize(
+  input: unknown,
+  key: string,
+  path: string,
+  onUnsupported: UnsupportedValueHandler
+): unknown {
+  let value = input;
+
+  if (typeof value === 'object' && value !== null && hasToJson(value)) {
+    // An invalid Date serializes to null, which would match a genuine null.
+    if (value instanceof Date && Number.isNaN(value.getTime())) {
+      return onUnsupported('an invalid Date', path);
+    }
+    value = value.toJSON(key);
+  }
+
   if (value === null || value === undefined) {
     return null;
   }
@@ -22,29 +46,52 @@ export function canonicalizeValue(value: unknown): unknown {
 
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) {
-      return null;
+      return onUnsupported(String(value), path);
     }
     return Object.is(value, -0) ? 0 : value;
   }
 
+  const childPath = (childKey: string | number): string =>
+    path ? `${path}.${childKey}` : String(childKey);
+
   if (Array.isArray(value)) {
-    return value.map((item) => (item === undefined ? null : canonicalizeValue(item)));
+    return Array.from(value, (item, index) =>
+      canonicalize(item, String(index), childPath(index), onUnsupported)
+    );
   }
 
   if (typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    const sortedKeys = Object.keys(record).sort(compareCodeUnits);
-    const out: Record<string, unknown> = {};
-    for (const key of sortedKeys) {
-      const entry = record[key];
-      if (entry !== undefined) {
-        out[key] = canonicalizeValue(entry);
-      }
+    // Maps, Sets, typed arrays and similar keep their contents outside enumerable properties.
+    const tag = Object.prototype.toString.call(value).slice(8, -1);
+    if (tag !== 'Object') {
+      return onUnsupported(`a ${tag}`, path);
     }
-    return out;
+
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .sort(compareCodeUnits)
+      .filter((entryKey) => record[entryKey] !== undefined)
+      .map((entryKey) => [
+        entryKey,
+        canonicalize(record[entryKey], entryKey, childPath(entryKey), onUnsupported)
+      ]);
+    // Unlike assignment, fromEntries keeps '__proto__' as an ordinary key.
+    return Object.fromEntries(entries);
   }
 
-  return null;
+  return onUnsupported(`a ${typeof value}`, path);
+}
+
+/**
+ * Recursively converts a JSON-serializable value into a canonical form with
+ * lexicographically sorted object keys and normalized primitives. Like JSON.stringify,
+ * it honours toJSON and drops undefined properties.
+ *
+ * @throws DomainValidationError UNSUPPORTED_PAYLOAD_VALUE for values JSON cannot represent,
+ * such as BigInt, NaN, Map and Set, because distinct values would become indistinguishable.
+ */
+export function canonicalizeValue(value: unknown): unknown {
+  return canonicalize(value, '', '', rejectUnsupported);
 }
 
 /**
@@ -70,15 +117,19 @@ function normalizeHeaders(headers?: Record<string, string>): Record<string, stri
     return undefined;
   }
 
-  const normalized: Record<string, string> = {};
-  const sortedEntries = entries
-    .map(([key, value]) => [key.trim().toLowerCase(), value] as const)
-    .sort(([a], [b]) => compareCodeUnits(a, b));
-
-  for (const [key, value] of sortedEntries) {
-    normalized[key] = value;
+  const normalized = new Map<string, string>();
+  for (const [name, value] of entries) {
+    const key = name.trim().toLowerCase();
+    const previous = normalized.get(key);
+    if (previous !== undefined && previous !== value) {
+      throw new DomainValidationError(
+        'CONFLICTING_HEADERS',
+        `Header '${key}' appears more than once with different values.`
+      );
+    }
+    normalized.set(key, value);
   }
-  return normalized;
+  return Object.fromEntries(normalized);
 }
 
 /**
@@ -105,7 +156,9 @@ export function computeRequestHash(
 
 /**
  * Computes a deterministic SHA-256 decision identifier from canonical evaluation inputs.
+ * Values JSON cannot represent count as null here: the identifier gates nothing, and a
+ * stored response containing one must not block evaluation.
  */
 export function computeDecisionId(input: unknown, algorithm: HashAlgorithm = 'sha256'): string {
-  return hashString(canonicalJson(input), algorithm);
+  return hashString(JSON.stringify(canonicalize(input, '', '', () => null)), algorithm);
 }
