@@ -31,6 +31,14 @@ flowchart TD
     LOCK -- "No (Stale)" --> STALE["EXECUTE_NEW\nHTTP 202 · STALE_LOCK_RECLAIMED\nnextRecordState: IN_FLIGHT"]
 ```
 
+## Request Fingerprinting
+
+The request hash covers the method, path, body, and any headers you pass. Object key order and header name case do not affect it.
+
+- **Bodies follow JSON rules.** `toJSON` is honoured, so a `Date` hashes as its ISO string, and `undefined` properties are dropped.
+- **Values JSON cannot represent are rejected.** `BigInt`, `NaN`, `Infinity`, functions, `Map`, `Set`, and typed arrays throw a `DomainValidationError` with code `UNSUPPORTED_PAYLOAD_VALUE`. Convert them before evaluating.
+- **Conflicting headers are rejected.** Two names that differ only by case but have different values throw `CONFLICTING_HEADERS`.
+
 ## Sample Request & Response
 
 ### `POST /v1/idempotency/evaluate`
