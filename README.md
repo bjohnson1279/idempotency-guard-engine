@@ -1,0 +1,176 @@
+# idempotency-guard-engine
+
+Pure, zero-I/O deterministic TypeScript engine for HTTP/event idempotency key evaluation, canonical payload fingerprinting, in-flight lock detection, and replay gating—packaged across four runtime targets (ESM library, standalone Node.js server, Docker container, and AWS Lambda).
+
+## Zero-I/O Domain Boundary
+
+Everything under `src/domain/` is strictly isolated from I/O, external frameworks, wall-clock timers, and randomness:
+
+- **Allowed imports inside `src/domain/`:** `node:crypto` and internal `./` domain modules only.
+- **Forbidden inside `src/domain/`:** HTTP servers, databases, filesystem access, `zod`, `Date.now()`, `Math.random()`, `process.env`, and timers.
+- **Automated enforcement:** `tests/domain/zero-io-boundary.test.ts` statically inspects all `src/domain/**/*.ts` files on every test run and CI execution.
+- **Lean library consumers:** `fastify`, `@fastify/swagger`, `@fastify/swagger-ui`, `fastify-type-provider-zod`, and `@fastify/aws-lambda` live in `optionalDependencies` so importing `"idempotency-guard-engine"` (`"."`) never pulls in HTTP or AWS Lambda code.
+
+## Decision Flow
+
+```mermaid
+flowchart TD
+    IN["Incoming Request + Existing Record (optional) + Config + now"] --> HASH["Canonical JSON Serializer + SHA-256 Request Hash"]
+    HASH --> KEY{"Key Valid?\n(!empty && len <= maxKeyLength)"}
+    KEY -- "No" --> INV["REJECT_INVALID_KEY\nHTTP 400 · EMPTY_KEY | KEY_TOO_LONG"]
+    KEY -- "Yes" --> EXISTS{"Existing Record\nPresent?"}
+    EXISTS -- "No" --> NEW["EXECUTE_NEW\nHTTP 202 · NEW_KEY\nnextRecordState: IN_FLIGHT"]
+    EXISTS -- "Yes" --> TTL{"now >= expiresAt?\n(TTL Expired)"}
+    TTL -- "Yes" --> EXPIRED["EXECUTE_NEW\nHTTP 202 · EXPIRED_KEY_RECLAIMED\nnextRecordState: IN_FLIGHT"]
+    TTL -- "No" --> MATCH{"existing.requestHash\n== requestHash?"}
+    MATCH -- "No" --> MISMATCH["REJECT_PAYLOAD_MISMATCH\nHTTP 422 · PAYLOAD_HASH_CONFLICT"]
+    MATCH -- "Yes" --> STATUS{"existing.status"}
+    STATUS -- "COMPLETED" --> REPLAY["REPLAY_CACHED_RESPONSE\nHTTP 200 · CACHED_HIT\nreplayedResponse"]
+    STATUS -- "IN_FLIGHT" --> LOCK{"now < lockedUntil?"}
+    LOCK -- "Yes" --> INFLIGHT["REJECT_IN_FLIGHT\nHTTP 409 · CONCURRENT_IN_FLIGHT\nretryAfterSeconds"]
+    LOCK -- "No (Stale)" --> STALE["EXECUTE_NEW\nHTTP 202 · STALE_LOCK_RECLAIMED\nnextRecordState: IN_FLIGHT"]
+```
+
+## Sample Request & Response
+
+### `POST /v1/idempotency/evaluate`
+
+**Request:**
+
+```json
+{
+  "config": {
+    "ttlSeconds": 86400,
+    "inFlightLockTimeoutSeconds": 30,
+    "maxKeyLength": 255,
+    "hashAlgorithm": "sha256",
+    "allowEmptyKey": false
+  },
+  "incoming": {
+    "idempotencyKey": "idem-charge-2026-0001",
+    "method": "POST",
+    "path": "/v1/payments/charge",
+    "body": {
+      "currency": "USD",
+      "amountCents": 4999
+    },
+    "receivedAt": "2026-07-01T12:00:00.000Z"
+  },
+  "now": "2026-07-01T12:00:00.000Z"
+}
+```
+
+**Response (`200 OK`):**
+
+```json
+{
+  "decisionId": "f1b3c8...",
+  "action": "EXECUTE_NEW",
+  "httpStatus": 202,
+  "requestHash": "9e4a12...",
+  "nextRecordState": {
+    "idempotencyKey": "idem-charge-2026-0001",
+    "requestHash": "9e4a12...",
+    "status": "IN_FLIGHT",
+    "createdAt": "2026-07-01T12:00:00.000Z",
+    "expiresAt": "2026-07-02T12:00:00.000Z",
+    "lockedUntil": "2026-07-01T12:00:30.000Z"
+  },
+  "reasonCode": "NEW_KEY",
+  "auditTrail": [
+    {
+      "step": "REQUEST_FINGERPRINT",
+      "outcome": "COMPUTED",
+      "detail": "Computed sha256 request hash 9e4a12....",
+      "timestamp": "2026-07-01T12:00:00.000Z"
+    },
+    {
+      "step": "KEY_VALIDATION",
+      "outcome": "PASSED",
+      "detail": "Accepted idempotency key of length 21.",
+      "timestamp": "2026-07-01T12:00:00.000Z"
+    },
+    {
+      "step": "RECORD_LOOKUP",
+      "outcome": "MISS",
+      "detail": "No existing idempotency record found; acquiring new IN_FLIGHT lock.",
+      "timestamp": "2026-07-01T12:00:00.000Z"
+    }
+  ]
+}
+```
+
+Validation and domain invariant errors return RFC 7807 `application/problem+json` (`400` or `422`).
+
+## Four Deployment Targets
+
+### 1. Importable ESM Library
+
+Subpath exports:
+- `"idempotency-guard-engine"` → pure zero-I/O domain engine (`evaluateIdempotency`, `completeIdempotencyRecord`, `computeRequestHash`, `canonicalJson`)
+- `"idempotency-guard-engine/schemas"` → strict OpenAPI 3.1-compatible Zod schemas
+- `"idempotency-guard-engine/api"` → `buildApp()` Fastify application factory
+
+```ts
+import {
+  completeIdempotencyRecord,
+  evaluateIdempotency
+} from 'idempotency-guard-engine';
+
+const decision = evaluateIdempotency({
+  config: { ttlSeconds: 86_400, inFlightLockTimeoutSeconds: 30 },
+  incoming: {
+    idempotencyKey: 'idem-order-42',
+    method: 'POST',
+    path: '/v1/orders',
+    body: { b: 2, a: 1 },
+    receivedAt: '2026-07-01T12:00:00.000Z'
+  },
+  now: '2026-07-01T12:00:00.000Z'
+});
+
+if (decision.action === 'EXECUTE_NEW' && decision.nextRecordState) {
+  // Persist decision.nextRecordState (IN_FLIGHT), execute handler, then complete:
+  const completed = completeIdempotencyRecord({
+    record: decision.nextRecordState,
+    response: { statusCode: 201, body: { orderId: 'ord_42' } },
+    completedAt: '2026-07-01T12:00:01.000Z'
+  });
+}
+```
+
+### 2. Standalone Node.js Server
+
+```bash
+npm ci
+npm run build
+PORT=3000 HOST=0.0.0.0 npm start
+# Swagger UI: http://localhost:3000/docs (set ENABLE_DOCS=false to disable)
+# Health check: http://localhost:3000/health
+```
+
+Handles `SIGINT` and `SIGTERM` for graceful shutdown.
+
+### 3. Multi-Stage Docker Container (Node 22 Alpine)
+
+```bash
+docker build -t idempotency-guard-engine:latest .
+docker run --rm -p 3000:3000 -e ENABLE_DOCS=true idempotency-guard-engine:latest
+```
+
+### 4. AWS Lambda Adapter
+
+`dist/lambda.js` exports a lazily cached `handler` wrapping `awsLambdaFastify(app)` with `enableDocs: false` for API Gateway HTTP API (v2) events:
+
+```bash
+npm run build
+# Lambda handler entrypoint: dist/lambda.handler
+```
+
+## Development & Verification
+
+```bash
+npm run typecheck
+npm test
+npm run build
+```
