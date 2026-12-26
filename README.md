@@ -196,3 +196,7 @@ Publishing a GitHub Release runs `.github/workflows/publish.yml`, which repeats 
 Prerelease versions such as `1.1.0-beta.1` are published under the `next` dist-tag.
 
 One-time setup: npm requires the package to exist before a trusted publisher can be added, so publish the first version by hand (`npm login && npm publish`). Then, in the package's settings on npmjs.com, add a GitHub Actions trusted publisher for this repository with the workflow filename `publish.yml` and allow `npm publish`.
+
+## License
+
+[MIT](LICENSE)

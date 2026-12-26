@@ -2,6 +2,7 @@
   "name": "idempotency-guard-engine",
   "version": "1.0.0",
   "description": "Pure, zero-I/O deterministic TypeScript engine for HTTP/event idempotency keys, payload fingerprinting, and replay gating across library, Node, Docker, and AWS Lambda targets.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bjohnson1279/idempotency-guard-engine.git"
