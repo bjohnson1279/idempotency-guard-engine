@@ -31,6 +31,14 @@ flowchart TD
     LOCK -- "No (Stale)" --> STALE["EXECUTE_NEW\nHTTP 202 · STALE_LOCK_RECLAIMED\nnextRecordState: IN_FLIGHT"]
 ```
 
+## Request Fingerprinting
+
+The request hash covers the method, path, body, and any headers you pass. Object key order and header name case do not affect it.
+
+- **Bodies follow JSON rules.** `toJSON` is honoured, so a `Date` hashes as its ISO string, and `undefined` properties are dropped.
+- **Values JSON cannot represent are rejected.** `BigInt`, `NaN`, `Infinity`, functions, `Map`, `Set`, and typed arrays throw a `DomainValidationError` with code `UNSUPPORTED_PAYLOAD_VALUE`. Convert them before evaluating.
+- **Conflicting headers are rejected.** Two names that differ only by case but have different values throw `CONFLICTING_HEADERS`.
+
 ## Sample Request & Response
 
 ### `POST /v1/idempotency/evaluate`
@@ -110,6 +118,7 @@ Subpath exports:
 - `"idempotency-guard-engine"` → pure zero-I/O domain engine (`evaluateIdempotency`, `completeIdempotencyRecord`, `computeRequestHash`, `canonicalJson`)
 - `"idempotency-guard-engine/schemas"` → strict OpenAPI 3.1-compatible Zod schemas
 - `"idempotency-guard-engine/api"` → `buildApp()` Fastify application factory
+- `"idempotency-guard-engine/dynamodb"` → `DynamoDbIdempotencyStore`, a storage adapter with atomic locking
 
 ```ts
 import {
@@ -170,6 +179,56 @@ zip function.zip package.json dist/lambda.js
 
 `package.json` must be included because it marks the bundle as an ES module.
 
+## DynamoDB Storage
+
+The engine only makes decisions. `DynamoDbIdempotencyStore` persists them, using conditional writes so that at most one concurrent caller gets the lock for a key.
+
+```bash
+npm install idempotency-guard-engine @aws-sdk/client-dynamodb
+```
+
+```ts
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDbIdempotencyStore } from 'idempotency-guard-engine/dynamodb';
+
+const store = new DynamoDbIdempotencyStore({
+  client: new DynamoDBClient({}),
+  tableName: 'idempotency'
+});
+
+const { decision, lock } = await store.begin({
+  config: { ttlSeconds: 86_400, inFlightLockTimeoutSeconds: 30 },
+  incoming
+});
+
+if (!lock) {
+  // Replay decision.replayedResponse, or reject with decision.httpStatus.
+  return respond(decision);
+}
+
+const response = await chargeCustomer(incoming);
+await store.complete(lock, response);
+```
+
+- **Failures:** if the operation failed and had no effect, call `store.release(lock)` so a retry can run at once. If you can't be sure, leave the lock to time out.
+- **Lock timeout:** set `inFlightLockTimeoutSeconds` above the longest time the operation can take. After it passes, a duplicate may execute again. If that happens, the first caller's `complete` throws `IdempotencyLockLostError` instead of overwriting the new holder.
+- **Shared tables:** keys are global within a table. Prefix `idempotencyKey` with the tenant or account ID so that one customer can never replay another's response.
+- **Response size:** responses are stored as JSON, and a DynamoDB item is limited to 400 KB.
+
+Create the table with a string partition key named `pk`, and enable TTL on `ttl` so DynamoDB deletes expired records:
+
+```bash
+aws dynamodb create-table --table-name idempotency \
+  --attribute-definitions AttributeName=pk,AttributeType=S \
+  --key-schema AttributeName=pk,KeyType=HASH \
+  --billing-mode PAY_PER_REQUEST
+aws dynamodb wait table-exists --table-name idempotency
+aws dynamodb update-time-to-live --table-name idempotency \
+  --time-to-live-specification Enabled=true,AttributeName=ttl
+```
+
+The caller needs `dynamodb:PutItem` and `dynamodb:DeleteItem` on the table.
+
 ## Development & Verification
 
 ```bash
@@ -178,10 +237,11 @@ npm test
 npm run build
 ```
 
-The smoke tests need Docker, `curl`, and `jq`. CI runs both on every pull request:
+These checks need Docker, `curl`, and `jq`. CI runs them all on every pull request:
 
 ```bash
 npm run smoke:lambda                                  # after npm run build
+npm run test:dynamodb                                 # adapter tests against DynamoDB Local
 docker build -t idempotency-guard-engine:latest .
 npm run smoke:docker -- idempotency-guard-engine:latest
 ```

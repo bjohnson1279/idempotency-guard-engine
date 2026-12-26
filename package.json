@@ -22,6 +22,10 @@
     "./api": {
       "types": "./dist/api/app.d.ts",
       "import": "./dist/api/app.js"
+    },
+    "./dynamodb": {
+      "types": "./dist/adapters/dynamodb.d.ts",
+      "import": "./dist/adapters/dynamodb.js"
     }
   },
   "files": [
@@ -42,7 +46,8 @@
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",
     "smoke:docker": "scripts/smoke-docker.sh",
-    "smoke:lambda": "scripts/smoke-lambda.sh"
+    "smoke:lambda": "scripts/smoke-lambda.sh",
+    "test:dynamodb": "scripts/test-dynamodb.sh"
   },
   "dependencies": {
     "zod": "^4.3.6"
@@ -54,12 +59,21 @@
     "fastify": "^5.2.1",
     "fastify-type-provider-zod": "^7.0.0"
   },
+  "peerDependencies": {
+    "@aws-sdk/client-dynamodb": "^3.363.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-dynamodb": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1197.0",
     "@types/aws-lambda": "^8.10.147",
-    "@types/node": "^22.13.4",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "tsx": "^4.19.3",
     "typescript": "^7.1.2",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   }
 }
