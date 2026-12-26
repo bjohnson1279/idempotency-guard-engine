@@ -160,12 +160,15 @@ docker run --rm -p 3000:3000 -e ENABLE_DOCS=true idempotency-guard-engine:latest
 
 ### 4. AWS Lambda Adapter
 
-`dist/lambda.js` exports a lazily cached `handler` wrapping `awsLambdaFastify(app)` with `enableDocs: false` for API Gateway HTTP API (v2) events:
+`dist/lambda.js` exports a lazily cached `handler` wrapping `awsLambdaFastify(app)` with `enableDocs: false` for API Gateway HTTP API (v2) events. The build bundles it with its dependencies, so the deployment package needs only two files:
 
 ```bash
 npm run build
+zip function.zip package.json dist/lambda.js
 # Lambda handler entrypoint: dist/lambda.handler
 ```
+
+`package.json` must be included because it marks the bundle as an ES module.
 
 ## Development & Verification
 
@@ -174,3 +177,22 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+The smoke tests need Docker, `curl`, and `jq`. CI runs both on every pull request:
+
+```bash
+npm run smoke:lambda                                  # after npm run build
+docker build -t idempotency-guard-engine:latest .
+npm run smoke:docker -- idempotency-guard-engine:latest
+```
+
+## Releasing
+
+Publishing a GitHub Release runs `.github/workflows/publish.yml`, which repeats all CI checks and then publishes to npm with [trusted publishing](https://docs.npmjs.com/trusted-publishers/), so no npm token is stored in the repository.
+
+1. Run `npm version <patch|minor|major>` on a branch and merge it.
+2. Create a GitHub Release from `main` with the tag `v<version>`. The workflow fails if the tag and `package.json` differ.
+
+Prerelease versions such as `1.1.0-beta.1` are published under the `next` dist-tag.
+
+One-time setup: npm requires the package to exist before a trusted publisher can be added, so publish the first version by hand (`npm login && npm publish`). Then, in the package's settings on npmjs.com, add a GitHub Actions trusted publisher for this repository with the workflow filename `publish.yml` and allow `npm publish`.

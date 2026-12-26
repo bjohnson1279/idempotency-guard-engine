@@ -2,6 +2,10 @@
   "name": "idempotency-guard-engine",
   "version": "1.0.0",
   "description": "Pure, zero-I/O deterministic TypeScript engine for HTTP/event idempotency keys, payload fingerprinting, and replay gating across library, Node, Docker, and AWS Lambda targets.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bjohnson1279/idempotency-guard-engine.git"
+  },
   "type": "module",
   "main": "./dist/domain/index.js",
   "types": "./dist/domain/index.d.ts",
@@ -21,18 +25,23 @@
   },
   "files": [
     "dist",
+    "!dist/lambda.*",
     "README.md"
   ],
   "engines": {
     "node": ">=22.0.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && npm run build:lambda",
+    "build:lambda": "esbuild src/lambda.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/lambda.js --sourcemap --sources-content=false --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "start": "node dist/server.js",
-    "dev": "tsx watch src/server.ts"
+    "dev": "tsx watch src/server.ts",
+    "smoke:docker": "scripts/smoke-docker.sh",
+    "smoke:lambda": "scripts/smoke-lambda.sh"
   },
   "dependencies": {
     "zod": "^4.3.6"
@@ -47,6 +56,7 @@
   "devDependencies": {
     "@types/aws-lambda": "^8.10.147",
     "@types/node": "^22.13.4",
+    "esbuild": "^0.28.2",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3",
     "vitest": "^4.1.12"
