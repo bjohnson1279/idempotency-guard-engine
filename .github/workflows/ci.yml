@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
@@ -34,3 +35,19 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Smoke test handler in the Lambda runtime
+        run: npm run smoke:lambda
+
+  docker:
+    name: Docker Build & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build image
+        run: docker build -t idempotency-guard-engine:ci .
+
+      - name: Smoke test image
+        run: scripts/smoke-docker.sh idempotency-guard-engine:ci
