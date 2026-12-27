@@ -6,7 +6,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-image="${LAMBDA_IMAGE:-public.ecr.aws/lambda/nodejs:22}"
+image="${LAMBDA_IMAGE:-public.ecr.aws/lambda/nodejs:24}"
 port="${SMOKE_PORT:-9000}"
 url="http://127.0.0.1:${port}/2015-03-31/functions/function/invocations"
 

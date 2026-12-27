@@ -160,7 +160,7 @@ PORT=3000 HOST=0.0.0.0 npm start
 
 Handles `SIGINT` and `SIGTERM` for graceful shutdown.
 
-### 3. Multi-Stage Docker Container (Node 22 Alpine)
+### 3. Multi-Stage Docker Container (Node 24 Alpine)
 
 ```bash
 docker build -t idempotency-guard-engine:latest .
