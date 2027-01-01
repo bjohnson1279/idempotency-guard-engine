@@ -11,33 +11,10 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Typecheck, Test & Build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js 24
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Run tests
-        run: npm test
-
-      - name: Build
-        run: npm run build
-
-      - name: Smoke test handler in the Lambda runtime
-        run: npm run smoke:lambda
+  ci:
+    uses: bjohnson1279/ci-workflows/.github/workflows/node-ci.yml@v1
+    with:
+      check-command: npm run smoke:lambda
 
   docker:
     name: Docker Build & Smoke Test
