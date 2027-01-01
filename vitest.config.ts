@@ -9,6 +9,8 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
+      // Separate CI jobs test these: test:dynamodb, smoke:lambda and smoke:docker.
+      exclude: ['src/adapters/dynamodb.ts', 'src/lambda.ts', 'src/server.ts'],
       reporter: ['text'],
     },
   }
